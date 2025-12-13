@@ -3,6 +3,116 @@
 // Current product data (set after search)
 let currentProduct = null;
 
+// Barcode scanner instance
+let codeReader = null;
+
+// Start barcode scanner
+async function startBarcodeScanner() {
+    const modal = document.getElementById('scannerModal');
+    const video = document.getElementById('scannerVideo');
+
+    modal.classList.remove('hidden');
+
+    try {
+        // Initialize ZXing code reader
+        codeReader = new ZXing.BrowserMultiFormatReader();
+
+        // Get available cameras
+        const devices = await codeReader.listVideoInputDevices();
+
+        if (devices.length === 0) {
+            alert('No camera found. Please ensure camera access is allowed.');
+            stopBarcodeScanner();
+            return;
+        }
+
+        // Prefer back camera on mobile devices
+        let selectedDevice = devices[0];
+        for (const device of devices) {
+            if (device.label.toLowerCase().includes('back') ||
+                device.label.toLowerCase().includes('rear')) {
+                selectedDevice = device;
+                break;
+            }
+        }
+
+        // Start decoding from video stream
+        await codeReader.decodeFromVideoDevice(selectedDevice.deviceId, video, (result, error) => {
+            if (result) {
+                // Barcode detected - extract the text
+                const barcodeValue = result.getText();
+                console.log('Barcode detected:', barcodeValue);
+
+                // Put the value in the search input
+                document.getElementById('pluInput').value = barcodeValue;
+
+                // Stop the scanner
+                stopBarcodeScanner();
+
+                // Automatically search
+                searchPLU();
+            }
+
+            if (error && !(error instanceof ZXing.NotFoundException)) {
+                console.error('Scanner error:', error);
+            }
+        });
+
+    } catch (err) {
+        console.error('Failed to start scanner:', err);
+        alert('Failed to access camera. Please ensure camera permissions are granted.');
+        stopBarcodeScanner();
+    }
+}
+
+// Stop barcode scanner
+function stopBarcodeScanner() {
+    const modal = document.getElementById('scannerModal');
+    modal.classList.add('hidden');
+
+    if (codeReader) {
+        codeReader.reset();
+        codeReader = null;
+    }
+}
+
+// Search local PLU data first
+function searchLocalPLUData(plu) {
+    const pluData = pluCodes.find(item => item.plu_code === plu.toString());
+    if (pluData) {
+        return {
+            plu: plu,
+            name: pluData.product_name || `PLU ${plu}`,
+            variety: pluData.variety && pluData.variety !== "n/a" ? pluData.variety : null,
+            description: pluData.description || 'Produce item.',
+            category: pluData.category || 'Produce',
+            origin: pluData.origin || null,
+            isOrganic: isOrganic(plu),
+            botanical: pluData.botanical_name || null,
+            storage: {
+                temperature: pluData.storage?.temperature || null,
+                humidity: pluData.storage?.humidity || null,
+                packaging: null,
+                shelfLife: pluData.storage?.shelf_life || null
+            },
+            nutrition: {
+                calories: pluData.nutrition?.calories || null,
+                carbs: pluData.nutrition?.carbohydrates || null,
+                protein: pluData.nutrition?.protein || null,
+                fat: pluData.nutrition?.fat || null,
+                fiber: pluData.nutrition?.fiber || null,
+                sugar: pluData.nutrition?.sugar || null,
+                description: pluData.nutrition?.description || null
+            },
+            rating: pluData.rating || null,
+            alternateNames: pluData.alternate_names || null,
+            url: pluData.url || null,
+            source: 'Local Database'
+        };
+    }
+    return null;
+}
+
 // Product emoji mapping for common produce
 const productEmojis = {
     'banana': '🍌',
@@ -272,13 +382,18 @@ function showLoading() {
     document.getElementById('loading').classList.remove('hidden');
     document.getElementById('error').classList.add('hidden');
     document.getElementById('result').classList.add('hidden');
+    // Clear error image
+    document.getElementById('errorImage').innerHTML = '';
 }
 
 function showError(message) {
-    document.getElementById('loading').classList.add('hidden');
+    document.getElementById('loading').classList.remove('hidden');
     document.getElementById('error').classList.remove('hidden');
     document.getElementById('errorMessage').textContent = message;
     document.getElementById('result').classList.add('hidden');
+
+    // Show lemon emoji in error state
+    document.getElementById('errorImage').innerHTML = '🍋';
 }
 
 function showResult() {
@@ -516,61 +631,254 @@ function parsePLUData(html, plu) {
     };
 }
 
-// Fetch PLU data using a CORS proxy
-async function fetchPLUData(plu) {
-    const url = `https://plufinder.com/plu/${plu}`;
+// Multiple PLU data sources for comprehensive coverage (no API keys required)
+const pluDataSources = [
+    {
+        name: 'PLU Finder',
+        baseUrl: 'https://plufinder.com/plu/',
+        parser: parsePLUData
+    },
+    {
+        name: 'Alternative PLU Lookup',
+        baseUrl: 'https://www.plu-codes.com/lookup/',
+        parser: parseAlternativePLUData
+    },
+    {
+        name: 'Produce Code Database',
+        baseUrl: 'https://producecodes.com/lookup.php?code=',
+        parser: parseProduceCodesData
+    }
+];
 
-    // Try multiple CORS proxies with their specific response formats
+// Fetch PLU data from multiple sources with extensive fallback
+async function fetchPLUData(plu) {
+    // Try each data source in sequence
+    for (const source of pluDataSources) {
+        try {
+            console.log(`Trying ${source.name} for PLU ${plu}`);
+            const data = await fetchPLUFromSource(plu, source);
+            if (data && data.name && data.name !== `PLU ${plu}`) {
+                console.log(`Success from ${source.name}: ${data.name}`);
+                return data;
+            }
+        } catch (e) {
+            console.log(`${source.name} failed for PLU ${plu}:`, e.message);
+            continue;
+        }
+    }
+
+    // If all sources fail, throw error
+    throw new Error(`Unacceptable PLU code - ${plu} not found from any online source. Please verify the code exists.`);
+}
+
+// Fetch from a specific source using multiple CORS proxies
+async function fetchPLUFromSource(plu, source) {
+    const url = `${source.baseUrl}${plu}`;
+
+    // Extensive list of free CORS proxies (no API keys required)
     const proxies = [
+        // Established CORS proxies
         {
+            name: 'All Origins',
             url: `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
             parseResponse: async (r) => (await r.json()).contents
         },
         {
+            name: 'CORS Anywhere',
+            url: `https://cors-anywhere.herokuapp.com/${url}`,
+            parseResponse: async (r) => await r.text()
+        },
+        {
+            name: 'CORS Proxy IO',
             url: `https://corsproxy.io/?${encodeURIComponent(url)}`,
             parseResponse: async (r) => await r.text()
         },
         {
+            name: 'Codetabs Proxy',
             url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
             parseResponse: async (r) => await r.text()
         },
         {
+            name: 'Thing Proxy',
             url: `https://thingproxy.freeboard.io/fetch/${url}`,
+            parseResponse: async (r) => await r.text()
+        },
+        {
+            name: 'Proxy CORS SH',
+            url: `https://proxy.cors.sh/${url}`,
+            parseResponse: async (r) => await r.text()
+        },
+        // Additional free proxy services
+        {
+            name: 'Cors Proxy Org',
+            url: `https://cors-proxy.org/?${encodeURIComponent(url)}`,
+            parseResponse: async (r) => await r.text()
+        },
+        {
+            name: 'API CORS Proxy',
+            url: `https://api.cors.lol/cors-proxy/?url=${encodeURIComponent(url)}`,
+            parseResponse: async (r) => await r.text()
+        },
+        {
+            name: 'Cors Fix',
+            url: `https://cors-fix.vercel.app/${url}`,
             parseResponse: async (r) => await r.text()
         }
     ];
 
+    // Try each proxy for this source
     for (const proxy of proxies) {
         try {
-            console.log(`Trying proxy: ${proxy.url}`);
+            console.log(`Trying ${proxy.name} for ${source.name} PLU ${plu}`);
             const response = await fetch(proxy.url, {
                 method: 'GET',
                 headers: {
-                    'Accept': 'text/html,application/json'
-                }
+                    'Accept': 'text/html,application/json',
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                },
+                // Add timeout to avoid hanging
+                signal: AbortSignal.timeout(10000)
             });
 
             if (response.ok) {
                 const html = await proxy.parseResponse(response);
 
-                if (html && html.length > 100) {
-                    console.log('Fetch successful, parsing HTML...');
-                    const result = parsePLUData(html, plu);
-                    if (result && result.name !== `PLU ${plu}`) {
+                if (html && html.length > 50) { // Lower threshold for more sources
+                    console.log(`Got response from ${proxy.name}, length: ${html.length}`);
+                    const result = source.parser(html, plu);
+                    if (result && result.name && result.name !== `PLU ${plu}`) {
+                        result.source = source.name; // Track which source worked
                         return result;
                     }
+                } else {
+                    console.log(`${proxy.name} returned short response`);
                 }
             } else {
-                console.log(`Proxy returned status: ${response.status}`);
+                console.log(`${proxy.name} returned status ${response.status}`);
             }
         } catch (e) {
-            console.log(`Proxy failed: ${proxy.url}`, e.message);
+            console.log(`${proxy.name} failed:`, e.message.substring(0, 50));
             continue;
         }
     }
 
-    throw new Error('Unable to fetch PLU data. Please try again later.');
+    throw new Error(`All proxies failed for ${source.name}`);
 }
+
+// Alternative parsers for different PLU data sources
+function parseAlternativePLUData(html, plu) {
+    // Parse data from alternative PLU sources
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, 'text/html');
+
+    // Check if this is actually a PLU result page
+    const title = doc.querySelector('title')?.textContent || '';
+    const body = doc.body?.textContent || '';
+
+    // Reject error responses
+    if (title.includes('404') || title.includes('Not Found') ||
+        body.includes('not found') || body.includes('Not Acceptable') ||
+        body.includes('Not Acceptable!') || body.includes('unacceptable') ||
+        html.length < 200) {  // Too short = probably an error page
+        return null;
+    }
+
+    // Extract product name (custom parsing for alternative sites)
+    let productName = '';
+    const h1 = doc.querySelector('h1, .product-name, .title');
+    if (h1) {
+        productName = h1.textContent.trim();
+
+        // Reject if the "product name" is obviously an error message
+        if (productName.includes('Not Acceptable') || productName.includes('unacceptable') ||
+            productName.includes('Not Found') || productName.includes('Error') ||
+            productName.length < 3) {
+            return null;
+        }
+    }
+
+    // Additional check: scan body text for error patterns
+    if (body && (body.includes('Not Acceptable') || body.includes('unacceptable') || body.includes('error'))) {
+        return null;
+    }
+
+    // If we can't parse this format or it's too short, return null so it tries other sources
+    if (!productName || productName.length < 2) {
+        return null;
+    }
+
+    return {
+        plu: plu,
+        name: productName,
+        description: 'Data retrieved from alternative PLU source.',
+        category: 'Produce',
+        isOrganic: isOrganic(plu),
+        storage: {
+            temperature: 'Check product documentation.',
+            humidity: 'Check product documentation.',
+            shelfLife: 'Check product documentation.'
+        },
+        nutrition: {
+            calories: 'Check nutritional information.',
+            carbs: 'Check nutritional information.',
+            protein: 'Check nutritional information.',
+            fat: 'Check nutritional information.'
+        }
+    };
+}
+
+function parseProduceCodesData(html, plu) {
+    // Similar fallback parsing for produce codes sites
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, 'text/html');
+
+    const title = doc.querySelector('title')?.textContent || '';
+    const body = doc.body?.textContent || '';
+
+    if (title.includes('404') || body.includes('not found')) {
+        return null;
+    }
+
+    // Try to extract product name
+    let productName = '';
+    const headings = doc.querySelectorAll('h1, h2, .product-name');
+    for (const h of headings) {
+        const text = h.textContent.trim();
+        if (text.length > 2) {
+            productName = text;
+            break;
+        }
+    }
+
+    if (!productName) {
+        return null;
+    }
+
+    return {
+        plu: plu,
+        name: productName,
+        description: 'Retrieved from produce database.',
+        category: 'Produce',
+        isOrganic: isOrganic(plu),
+        storage: {
+            temperature: 'Consult packaging guidelines.',
+            humidity: 'Consult packaging guidelines.',
+            shelfLife: 'Consult packaging guidelines.'
+        },
+        nutrition: {
+            calories: 'Refer to Nutrition Facts label.',
+            carbs: 'Refer to Nutrition Facts label.',
+            protein: 'Refer to Nutrition Facts label.',
+            fat: 'Refer to Nutrition Facts label.'
+        }
+    };
+}
+
+// Toggle details modal functionality removed
+
+// Close modal functionality removed
+
+// Render PLU details functionality removed
 
 // Render product data to UI
 function renderProduct(data) {
@@ -579,7 +887,9 @@ function renderProduct(data) {
     document.getElementById('pluBadge').textContent = data.plu;
     document.getElementById('pluBadge').className = 'plu-badge' + (data.isOrganic ? ' organic' : '');
     document.getElementById('productName').textContent = data.name;
+    document.getElementById('productVariety').textContent = data.variety ? `Variety: ${data.variety}` : '';
     document.getElementById('productCategory').textContent = data.category;
+    document.getElementById('productOrigin').textContent = data.origin ? `Origin: ${data.origin}` : '';
     document.getElementById('productDescription').textContent = data.description;
 
     // Storage info (packaging at bottom as least important)
@@ -600,8 +910,65 @@ function renderProduct(data) {
         </div>
     `).join('');
 
-    // Source link
-    document.getElementById('sourceLink').href = `https://plufinder.com/plu/${data.plu}`;
+    // Botanical info
+    const botanicalCard = document.getElementById('botanicalCard');
+    const botanicalInfo = document.getElementById('botanicalInfo');
+    if (data.botanical) {
+        botanicalCard.classList.remove('hidden');
+        botanicalInfo.innerHTML = `
+            <div class="botanical-item">
+                <span class="botanical-icon">🌿</span>
+                <span><strong>Botanical Name:</strong> ${data.botanical}</span>
+            </div>
+        `;
+    } else {
+        botanicalCard.classList.add('hidden');
+    }
+
+    // Nutrition info - only show description
+    const nutritionCard = document.getElementById('nutritionCard');
+    const nutritionInfo = document.getElementById('nutritionInfo');
+
+    if (data.nutrition.description) {
+        nutritionCard.classList.remove('hidden');
+        nutritionInfo.innerHTML = `<div class="nutrition-description">${data.nutrition.description}</div>`;
+    } else {
+        nutritionCard.classList.add('hidden');
+    }
+
+    // Rating info
+    const ratingCard = document.getElementById('ratingCard');
+    const ratingInfo = document.getElementById('ratingInfo');
+    if (data.rating && data.rating.value) {
+        ratingCard.classList.remove('hidden');
+        const stars = '⭐'.repeat(Math.floor(parseFloat(data.rating.value)));
+        ratingInfo.innerHTML = `
+            <div class="rating-item">
+                <span class="rating-stars">${stars}</span>
+                <span class="rating-value">${data.rating.value}/5</span>
+                <span class="rating-count">(${data.rating.count} reviews)</span>
+            </div>
+        `;
+    } else {
+        ratingCard.classList.add('hidden');
+    }
+
+    // Alternate names
+    const alternatesCard = document.getElementById('alternatesCard');
+    const alternatesInfo = document.getElementById('alternatesInfo');
+    if (data.alternateNames && Array.isArray(data.alternateNames) && data.alternateNames.length > 0) {
+        alternatesCard.classList.remove('hidden');
+        alternatesInfo.innerHTML = data.alternateNames.map(name => `
+            <div class="alternate-item">
+                <span class="alternate-icon">🏷️</span>
+                <span>${name}</span>
+            </div>
+        `).join('');
+    } else {
+        alternatesCard.classList.add('hidden');
+    }
+
+    // Iframe removed - now opens in new tab
 
     showResult();
 }
@@ -616,8 +983,8 @@ async function searchPLU(pluOverride) {
         return;
     }
 
-    if (!/^\d{4,5}$/.test(plu)) {
-        showError('PLU codes must be 4 or 5 digits');
+    if (!/^\d{4,15}$/.test(plu)) {
+        showError(`Unacceptable!\nPLU code must be 4-15 digits.`);
         return;
     }
 
@@ -629,22 +996,26 @@ async function searchPLU(pluOverride) {
     showLoading();
 
     try {
-        const data = await fetchPLUData(plu);
+        // Try local PLU data first
+        let data = searchLocalPLUData(plu);
 
-        if (!data) {
-            showError(`PLU ${plu} not found. Please check the code and try again.`);
-            return;
+        if (data) {
+            console.log(`Found local PLU data for ${plu}: ${data.name}`);
+            currentProduct = data;
+            addRecentSearch(plu, data.name);
+            renderProduct(data);
+            document.getElementById('quantityInput').value = 1;
+        } else {
+            // PLU not found in local database - show unacceptable message
+            showError(`Unacceptable!\nPLU code - ${plu} not found.`);
         }
-
-        currentProduct = data;
-        addRecentSearch(plu, data.name);
-        renderProduct(data);
-        document.getElementById('quantityInput').value = 1;
     } catch (error) {
         console.error('Search error:', error);
         showError(error.message || 'An error occurred while searching. Please try again.');
     }
 }
+
+
 
 // Event listeners
 document.addEventListener('DOMContentLoaded', () => {

@@ -4,12 +4,15 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PLU Scanner</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
     <div class="container">
         <header>
-            <h1>PLc:\_CSP\index.htmlU Scanner</h1>
+            <h1>PLU Scanner</h1>
             <p class="subtitle">Look up produce information by PLU code</p>
         </header>
 
@@ -41,9 +44,19 @@
                         type="text"
                         id="pluInput"
                         placeholder="Enter PLU code (e.g., 4011)"
-                        maxlength="5"
+                        maxlength="15"
                         autocomplete="off"
                     >
+                    <button id="scanBtn" onclick="startBarcodeScanner()">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M3 5v14"></path>
+                            <path d="M8 5v14"></path>
+                            <path d="M12 5v14"></path>
+                            <path d="M17 5v14"></path>
+                            <path d="M21 5v14"></path>
+                        </svg>
+                        Scan
+                    </button>
                     <button id="searchBtn" onclick="searchPLU()">
                         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <circle cx="11" cy="11" r="8"></circle>
@@ -64,6 +77,7 @@
             </div>
 
             <div id="error" class="error hidden">
+                <div id="errorImage" class="error-image"></div>
                 <p id="errorMessage"></p>
             </div>
 
@@ -75,7 +89,9 @@
                     <div class="product-title">
                         <span class="plu-badge" id="pluBadge">4011</span>
                         <h2 id="productName">Banana</h2>
+                        <p class="variety" id="productVariety"></p>
                         <p class="category" id="productCategory">Fruits > Bananas</p>
+                        <p class="origin" id="productOrigin"></p>
                         <p class="product-description" id="productDescription"></p>
                     </div>
                     <div class="inventory-controls">
@@ -96,9 +112,37 @@
                     </div>
                 </div>
 
-                <div class="source-link">
-                    <a id="sourceLink" href="#" target="_blank">View full details on PLU Finder →</a>
+                <div class="info-card" id="botanicalCard">
+                    <h3>Botanical Information</h3>
+                    <div class="botanical-info" id="botanicalInfo">
+                        <!-- Populated by JS -->
+                    </div>
                 </div>
+
+                <div class="info-card" id="nutritionCard">
+                    <h3>Nutrition Facts</h3>
+                    <div class="nutrition-info" id="nutritionInfo">
+                        <!-- Populated by JS -->
+                    </div>
+                </div>
+
+                <div class="info-card" id="ratingCard">
+                    <h3>Rating</h3>
+                    <div class="rating-info" id="ratingInfo">
+                        <!-- Populated by JS -->
+                    </div>
+                </div>
+
+                <div class="info-card" id="alternatesCard">
+                    <h3>Alternate Names</h3>
+                    <div class="alternates-info" id="alternatesInfo">
+                        <!-- Populated by JS -->
+                    </div>
+                </div>
+
+
+
+
             </div>
 
             <div class="recent-searches" id="recentSearches">
@@ -130,6 +174,24 @@
         </div>
     </div>
 
+    <!-- Barcode Scanner Modal -->
+    <div id="scannerModal" class="scanner-modal hidden">
+        <div class="scanner-overlay" onclick="stopBarcodeScanner()"></div>
+        <div class="scanner-content">
+            <div class="scanner-header">
+                <h3>Scan Barcode</h3>
+                <button class="close-btn" onclick="stopBarcodeScanner()">&times;</button>
+            </div>
+            <div class="scanner-body">
+                <video id="scannerVideo" autoplay playsinline></video>
+                <div class="scanner-guide"></div>
+            </div>
+            <p class="scanner-hint">Position barcode within the frame</p>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/@zxing/library@latest"></script>
+    <script src="plu_codes.js"></script>
     <script src="app.js"></script>
 </body>
 </html>
